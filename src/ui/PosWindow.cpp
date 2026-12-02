@@ -276,33 +276,22 @@ QString dateText(const Timestamp& time)
 
 class SvgIcon final : public QWidget {
 public:
-    SvgIcon(QWidget* parent, QRect bounds, const char* svg, bool flip = false)
-        : QWidget(parent), art_(QByteArray(svg)), flip_(flip)
+    SvgIcon(QWidget* parent, QRect bounds, const char* svg)
+        : QWidget(parent), art_(QByteArray(svg))
     {
         setGeometry(bounds);
         setAttribute(Qt::WA_TransparentForMouseEvents);
-    }
-
-    void setFlipped(bool value)
-    {
-        flip_ = value;
-        update();
     }
 
 protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter painter(this);
-        if (flip_) {
-            painter.translate(width(), height());
-            painter.rotate(180);
-        }
         art_.render(&painter, rect());
     }
 
 private:
     QSvgRenderer art_;
-    bool flip_;
 };
 
 enum class Action { Primary, Checkout, Hold, Secondary, Text, Navigation };
