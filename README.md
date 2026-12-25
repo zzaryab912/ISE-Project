@@ -1,12 +1,14 @@
 # Eyeris — Retail POS System
 
-**Increment 2 of the Super Store Inventory and Sales Application (*Introduction to Software Engineering* course project)**
+**Completed Super Store Inventory and Sales Application (Increments 1–3 — *Introduction to Software Engineering* course project)**
 
-Eyeris is a standalone **C++17 desktop Point-of-Sale (POS) and inventory management system** powered by **Qt 6**, **OpenCV 4**, and custom, in-house **Code 128** barcode generation and continuous camera scanning.
+Eyeris is a standalone **C++17 desktop Point-of-Sale (POS) and inventory management system** powered by **Qt 6**, **QtKeychain**, **OpenCV 4/5**, and a custom, in-house **Code 128 Set B** barcode engine.
 
-Increment 1 built a barcode generator and reader. **Increment 2 embeds that engine into a complete, multi-page POS application:** a persistent product catalogue, live inventory tracking, camera-driven cart management, pricing / tax / discount calculation, bill generation, on-hold orders, and an order history archive.
+- **Increment 1** built the Code 128 Set B encoder, Mod-103 checksum, renderer, camera localizer, and decoder from scratch.
+- **Increment 2** embedded that engine into a multi-page POS with a persistent product catalogue, live inventory checks, camera-driven cart management, pricing / tax / discount calculation, billing, on-hold orders, and an order history archive.
+- **Increment 3 (Final Release)** completed the system with a role-based launch flow (**Cashier** / **Manager** secured by a 4-digit OS credential-store PIN via `Qt6Keychain`), product categories with prefix-based barcode allocation and permanent issued-barcode tracking, stock reservations for held orders with live repricing on resume, tiered product / seasonal / special discounts with post-discount percentage tax and whole-PKR rounding, Manager-approved paid-bill edits and complete refunds within 168 hours, automated A4 PDF bill generation and staged archive cleanup, an 8-report Manager analytics suite, and atomic, crash-recoverable 8-file persistence.
 
-The Code 128 encoder, checksum, and decoder are **written by the team from scratch**. No external barcode library (such as ZXing or OpenCV's `BarcodeDetector`) is used. Qt provides the graphical interface, and OpenCV provides image processing, computer-vision localization, and camera streaming.
+The Code 128 encoder, checksum, and decoder are **written by the team from scratch**. No external barcode library (such as ZXing or OpenCV's `BarcodeDetector`) is used. Qt provides the graphical interface, PDF rendering, and OS credential-store integration (`Qt6Keychain`); OpenCV provides image processing, computer-vision localization, and camera streaming.
 
 ---
 
@@ -30,48 +32,59 @@ The Code 128 encoder, checksum, and decoder are **written by the team from scrat
 
 ## Features
 
-### Point of Sale and Checkout (Current Order)
+### Launch Screen, Roles, and Manager PIN Security
 
-- **Continuous camera scanning:** the live webcam preview stays active. Items held in view are automatically detected, straightened, decoded, and matched against `Product.txt` with no manual trigger.
-- **Scan to cart:** each accepted presentation adds one Count item or 1.000 kg to its cart row. Holding the barcode in view adds once. Remove it from view briefly before scanning the same barcode again.
-- **Inline quantities:** each scan selects the quantity for editing when the cashier is free to type. Enter replaces the row total. Use `+` and `-` to adjust the quantity or enter `0` to remove the row.
-- **Strict live stock checks:** the app verifies `(already in cart + requested) <= available stock` against live storage and shows clear inline feedback on a deficit.
-- **Captured pricing integrity:** each cart row snapshots the unit price, tax, and discount at the moment it is added. Later catalogue edits do not change the price of an item already in the cart.
-- **Unit mismatch protection:** if a product's measurement unit (`Count` vs `Weight`) is changed in the catalogue while it is in the cart, positive quantity changes and billing are blocked until the problem is resolved.
+- **Role-based startup:** launching Eyeris opens a branded **Cashier** / **Manager** role picker. Clicking **Switch Role** in the sidebar stops the camera, clears active selections, locks the session, and returns to the launch screen.
+- **Cashier access:** enters immediately with no PIN and sees **Current Order** and **Order History**. Only Cashiers can create/hold orders, resume held orders, or discard resumed drafts.
+- **Manager access:** requires a 4-digit PIN (`0000`–`9999`, leading zeros preserved) stored securely in the OS credential store via **`Qt6Keychain`** (macOS Keychain / Windows Credential Store, `setInsecureFallback(false)` — never written to plaintext files). Includes first-time PIN setup, a **Settings** page to change the PIN, and per-action Manager PIN approval structurally bound to the exact paid-bill edit draft.
 
-### Pricing and Tax Calculation
+### Point of Sale and Checkout (Current Order — Cashier)
 
-- **Exact paisa arithmetic:** every monetary amount is a 64-bit integer number of paisas (`100 paisa = PKR 1.00`). There is no floating-point money.
-- **Half-paisa rounds up:** a rate is multiplied by the quantity (stored in thousandths), divided by 1000, and rounded with `(rate * qty + 500) / 1000`.
-- **Transparent summary:** the cart shows product count, total units / kg, Subtotal (before tax and discount), Total Tax (calculated on the full quantity, before discount), Total Discount, and the final Payable amount in PKR.
-
-### Transaction Handling and Multi-File Persistence
-
+- **Continuous camera scanning:** the live webcam preview starts automatically when opening **Current Order** (`PosScanner`, 200 ms polling, audio beep on accepted scan). Repeated frames of the same barcode are deduplicated; the scanner re-arms only after **4 uninterrupted absent polls and 800 ms**.
+- **Scan to cart:** each accepted scan adds `1` Count item or `1.000 kg` Weight to its cart row. If the default quantity exceeds available stock while stock is still greater than zero, the product opens as a pending row prompting the cashier to enter a valid quantity.
+- **Inline quantities:** each row uses a `QuantityStepper` (`−`, editable numeric field, `+`; step `1` for Count, `0.5 kg` for Weight). `Enter` commits the replacement total, `Escape` cancels the draft, and `0` removes the row.
+- **Live stock and reservation checks:** enforces `(existing + requested) <= (onHand - reserved)` against live storage, excluding a resumed held order's own reservation.
 - **Two billing actions:**
-  - **Generate Bill (Paid):** validates payment (`Cash`, `Card`, or `Wallet`), deducts live stock in `Product.txt`, assigns an 8-digit Order ID and a 9-digit Bill ID, and saves the records across `Order.txt`, `OrderDetail.txt`, and `Bill.txt` with status `Paid`.
-  - **Put on Hold (Unpaid):** saves the complete bill with status `OnHold` and clears Current Order for the next customer. Stock is **not** deducted or reserved, and no payment is recorded.
-  - **Resume:** open **Held Orders** from an empty Current Order and select the order. The saved quantities and customer details return to checkout. Paying or putting it back on hold updates the original order and bill.
-- **Delimiter contract:** each record ends with `#`. String fields (IDs, barcodes, names, dates, contacts, merchants) are wrapped in double quotes using `std::quoted`, so whitespace is preserved.
+  - **Generate Bill (`Paid`):** validates payment (`Cash` allows `amountReceived >= payable` and computes change; `Card` and `Wallet` require exact `payable`), deducts `onHand` stock, assigns an 8-digit Order ID (`<6-digit seq><DD>`) and a 9-digit Bill ID, persists atomically, auto-generates `data/bills/<billId>.pdf`, and opens **Order History** on the new bill.
+  - **Put on Hold (`OnHold`):** saves the order with no recorded payment and **reserves the saved quantities** without decrementing `onHand`. Resume from the **Held Orders** dropdown (when **Current Order** has no active cart or draft) or via **Resume Order** in **Order History**; resumed orders **reprice live** from the current catalogue and active promotions, and **Discard Resumed Draft** cancels the resume.
 
-### Order History, Deferred Payment, and Archive
+### Pricing, Discounts, Tax, and Whole-PKR Rounding
 
-- **Historical bill inspector:** lists past non-archived orders. Selecting one shows the exact bill as it was saved, with historical prices, discounts, quantities, totals, and payment status.
-- **Deferred payment (Mark as Paid):** for an `OnHold` order, enter the payment details and complete the sale. The app performs a **fresh live stock check**, deducts inventory, and updates the status to `Paid` in `Order.txt` and `Bill.txt` while **preserving the original Order ID and Bill ID**.
-- **Archive:** hides an order from the active list while all transaction records stay on disk.
+- **Exact integer arithmetic in memory:** money is `int64_t` paisas (`100 paisa = PKR 1.00`), quantities are `int64_t` thousandths (`1000 = 1 item / 1.000 kg`), and rates are `int32_t` basis points (`100 bps = 1.00%`). Intermediate multiplications use 128-bit integers with half-up rounding.
+- **Three discount tiers:**
+  - **Product discount:** fixed PKR discount per item or kg.
+  - **Seasonal discount:** automatic percentage (`0%–100%`) active within inclusive start/end dates (**at most one enabled season at a time**).
+  - **Special discount:** automatic percentage capped at **`8%` (`800 bps`)**.
+  - The combined seasonal + special percentage is applied once to `(subtotal - productDiscount)` (capped at `100%`, trimming special first), split proportionally (1-paisa ties go to seasonal), and allocated proportionally across lines.
+- **Post-discount percentage tax:** per-product tax rate (`0%–100%`) is applied to each line's net amount *after* both product and order-level discounts (per FBR guidance).
+- **Whole-PKR payable rounding:** the final bill payable is rounded to the nearest whole PKR (`.50` rounds up, `< .50` rounds down), and the signed `roundingAdjustment` is persisted and shown on the bill and PDF.
 
-### Product Catalogue Management
+### Order History, Paid-Bill Modifications, Refunds, Bill PDFs, and Archives
 
-- **Catalogue browser:** a list of all products. Items with zero stock stay visible with an **Out of stock** badge.
-- **Full specifications and barcode preview:** the inspector shows product ID, barcode, acronym, name, unit, unit price, tax, discount, stock, and the generated barcode PNG with its file path.
-- **Restock and edit:** restock by updating the quantity, and change prices and details. The barcode number is fixed after creation.
-- **Referential integrity locks:** deleting a product, or changing its measurement unit, is blocked while any active `OnHold` order references it.
-- **New product creation:** the form validates a unique 6-digit Code 128 barcode, saves its PNG to `assets/`, allocates the next Product ID, and appends the record to `Product.txt`.
+- **Shared inspector (Cashier & Manager):** **Order History** provides **History** and **Archives** tabs displaying saved bills with historical prices, tax rates, discounts, quantities, payment records, status badges (`On hold`, `Paid`, `Modified`, `Complete Refund`, `Archived`), and adjustment audit logs.
+- **Resume Order (Cashier-only):** replaces the earlier direct settlement button; restores any active `OnHold` order into **Current Order** for live repricing, edits, and payment.
+- **Edit Paid Quantities (`Modified` / `Complete Refund`):** available on non-archived `Paid` bills (not already completely refunded) within **168 elapsed hours (7 days)** of original payment. Previews live payable differences using the bill's historical unit prices, tax percentages, and applied promotional rates. Quantity reductions expose sellable `Restock quantity` inputs (`0..reduction`); increases check live available stock; setting all lines to `0` triggers a **Complete Refund**. Committing requires a 4-digit Manager PIN approval bound (`ManagerApproval`) to the exact `PaidEditDraft`, records a `BillAdjustment` revision, updates inventory, and replaces the bill PDF.
+- **A4 Bill PDFs (`BillPdfService`):** generated via `QPdfWriter`, `QTextDocument`, and `QSaveFile` to `data/bills/<billId>.pdf` (local file paths are omitted from the printed document). Supports **Open Bill PDF** (`QDesktopServices`) and **Generate Bill PDF** (retry on failure or regenerate after unarchiving).
+- **Archive & Unarchive:** hides orders in **Archives** while preserving financial history. Archiving a `Paid` bill removes its PDF safely via two-phase staging (`.pdf.archiving`). Unarchiving an `OnHold` order checks whether all saved quantities can be re-reserved and lists shortages if restock is required.
 
-### Reused Increment 1 Capabilities
+### Products, Categories, and Discounts Management (Manager)
 
-- Standalone 6-digit Code 128 barcode generator that saves a PNG.
-- Barcode reader for uploaded PNG / JPEG images.
-- Single-shot webcam barcode scan.
+- **Products & Discounts** groups catalogue management into three tabs: **Products**, **Categories**, and **Discounts**.
+- **Categories:** create, edit, and delete product categories with 2-digit IDs (`10`–`99`), names, and acronyms. Category IDs serve as barcode prefixes; deletion is blocked if any product belongs to the category or any barcode was ever issued under its prefix.
+- **Prefix-based barcode allocation:** new product barcodes are automatically assigned as `<2-digit categoryId><lowest never-issued 0001..9999 suffix>`, saved as PNGs under `data/barcodes/`, and permanently recorded in `PosMeta.txt` (`issued`). Reclassifying a product retires the old barcode and issues a new one while preserving `productId`. **Generate Barcode Preview** renders the next candidate label without committing it.
+- **Inventory & integrity guards:** displays `On hand`, `Reserved`, and `Available` counts with **Out of stock** and **Fully reserved** badges; blocks reducing `onHand` below reserved holds; blocks deleting products or changing their unit while referenced by active `OnHold` orders; detects concurrent product edits via optimistic snapshot matching.
+- **Discounts:** create and edit saved seasons (enforcing at most one active season) and configure the Special Discount (`0%–8%`).
+
+### Manager Analytics & Reports
+
+- **8 tabular report types:** `Incomplete Orders`, `Completed Orders`, `Cash Sales`, `All Sales`, `Payment Mix`, `Top Ten Sold`, `Highest Remaining Stock`, and `Lowest Remaining Stock`.
+- **Flexible filters:** `Day`, `Week` (Monday–Sunday), `Month`, `Year`, `All time`, and `Custom dates` (period controls adapt to the selected report); payment-method checkboxes (`Cash`, `Card`, `Wallet`) for `All Sales` and `Completed Orders`; measurement-unit filter (`Count and Weight`, `Count`, `Weight`) for top-sold and stock reports.
+- **Actionable KPIs:** sales reports show **Collected**, **Total discounts**, **Refunds**, and **Net collections**; `Incomplete Orders` totals unpaid holds and per-line reservations; stock reports count out-of-stock products; `Payment Mix` uses largest-remainder 2-decimal percentages summing to `100.00%`; `Top Ten Sold` and stock rankings separate Count and Weight items. Archived orders are excluded from all reports.
+
+### Reused Increment 1 Barcode Engine
+
+- The team-written Increment 1 Code 128 Set B encoder (`barcodeGenerator`), renderer (`BarcodePlotter`), PNG saver (`BarcodeImageIO`), camera localizer (`camera-harness`), and decoder (`BarcodeDecoder`) are actively compiled and reused directly by `BarcodeAssetService` (product label previews and PNGs) and `PosScanner` (continuous checkout scanning).
+- The legacy standalone Increment 1 GUI pages (`Home`, `Generate`, `Upload`, `Camera`) are no longer launched; Eyeris always opens the unified POS application (`PosWindow`).
 
 ---
 
@@ -79,21 +92,19 @@ The Code 128 encoder, checksum, and decoder are **written by the team from scrat
 
 | Requirement | Where it is implemented | Primary actor |
 |---|---|---|
-| Generate a 6-digit Code 128 Set B barcode (first digit non-zero, `100000`–`999999`) | `src/barcode/barcodeGenerator.cpp`, `src/barcode/BarcodePlotter.cpp` | Manager, Cashier |
-| Display the barcode on screen and save it as a PNG image | `src/barcode/BarcodePlotter.cpp`, `src/barcode/BarcodeImageIO.cpp` | Manager, Cashier |
-| Read a 6-digit barcode and display the number | `src/barcode/BarcodeDecoder.cpp` | Cashier, Manager |
-| Read from an uploaded image or the webcam | `src/barcode/camera-harness.cpp` (`ImageSource`) | Cashier, Manager |
-| Team-written encoder / decoder, no non-standard barcode libraries | `src/barcode/barcodeGenerator.cpp`, `src/barcode/BarcodeDecoder.cpp` | Architecture |
-| Continuous camera-based barcode reader in the POS | `src/barcode/PosScanner.cpp`, `src/barcode/camera-harness.cpp` | Cashier |
-| The entire POS application is GUI-based (Qt 6) | `PosWindow` (Qt 6 Widgets / Svg) | Cashier, Manager |
-| Display product specifications from `Product.txt` on barcode scan | `src/barcode/PosScanner.cpp`, `src/pos/ProductService.cpp` | Cashier |
-| Manage `Product.txt` with space-separated fields, quoted strings, and a `#` end-of-line marker | `src/storage/PosStorage.cpp`, `src/pos/ProductService.cpp` | Manager, Storage |
-| Record the order and generate a bill with live inventory validation | `src/pos/CartService.cpp`, `src/pos/CheckoutService.cpp` | Cashier |
-| View the product description on scan or via the inline Description button | `CurrentOrderPage`, `src/pos/ProductService.cpp` | Cashier |
-| Save orders to `Order.txt` (8-digit ID ending in the day, date, time, customer, status, payment) | `src/pos/CheckoutService.cpp`, `src/storage/PosStorage.cpp` | Cashier |
-| Save purchased products to `OrderDetail.txt` (order ID, product ID, barcode, quantity) | `src/pos/CheckoutService.cpp`, `src/storage/PosStorage.cpp` | Cashier |
-| Save the bill to `Bill.txt` (9-digit Bill ID, customer, order ID, item rates, totals, status) | `src/pos/CheckoutService.cpp`, `src/storage/PosStorage.cpp` | Cashier |
-| On-hold orders, Mark as Paid with deferred stock deduction, Archive workflow, referential deletion lock | `src/pos/CheckoutService.cpp`, `src/pos/HistoryService.cpp`, `src/pos/ProductService.cpp` | Cashier, Manager |
+| Generate a 6-digit Code 128 Set B barcode (`100000`–`999999`) | `src/barcode/barcodeGenerator.cpp`, `src/barcode/BarcodePlotter.cpp` | Manager |
+| Preview barcode on screen and save as PNG | `src/barcode/BarcodeAssetService.cpp`, `src/barcode/BarcodeImageIO.cpp` | Manager |
+| Read a 6-digit barcode from webcam frames with no external barcode library | `src/barcode/BarcodeDecoder.cpp`, `src/barcode/camera-harness.cpp` | Cashier |
+| Continuous deduplicated camera scanning inside checkout | `src/barcode/PosScanner.cpp`, `src/ui/PosWindow.cpp` | Cashier |
+| Role-based launch & 4-digit Manager PIN via OS credential store | `src/app/ManagerPinService.cpp`, `src/ui/PosWindow.cpp` | Cashier, Manager |
+| Product categories (`10`–`99`) & prefix-based auto-allocated barcodes with permanent issued registry | `src/pos/ProductService.cpp`, `src/barcode/BarcodeAssetService.cpp`, `src/storage/PosStorage.cpp` | Manager |
+| Reserved inventory for `OnHold` orders & live repricing on `Resume Order` | `src/pos/ProductService.cpp`, `src/pos/CartService.cpp`, `src/pos/CheckoutService.cpp` | Cashier |
+| Three-tier discounts (product, seasonal, special <= 8%), post-discount % tax, whole-PKR rounding | `src/pos/DiscountService.cpp`, `src/pos/PricingCalculator.cpp`, `src/ui/ManagerCataloguePage.cpp` | Manager, Cashier |
+| Record orders, order details, bills, bill details, and adjustments atomically across 8 files | `src/storage/PosStorage.cpp`, `src/storage/IdGenerator.cpp`, `src/pos/CheckoutService.cpp` | Cashier, Storage |
+| Legacy Increment 2 catalogue import (`--import-increment2-catalogue`) | `src/storage/PosStorage.cpp`, `src/app/main.cpp` | Storage |
+| Manager-approved paid-bill edits & complete refunds within 168 hours with restock control | `src/pos/CheckoutService.cpp`, `src/app/ManagerPinService.cpp`, `src/ui/PosWindow.cpp` | Cashier, Manager |
+| Automatic A4 Bill PDF generation, regeneration, and staged archive deletion | `src/pos/BillPdfService.cpp`, `src/pos/HistoryService.cpp` | Cashier, Manager |
+| 8-report Manager analytics suite with date, payment, and unit filters | `src/pos/ReportService.cpp`, `src/ui/ReportsPage.cpp` | Manager |
 
 ---
 
@@ -102,8 +113,9 @@ The Code 128 encoder, checksum, and decoder are **written by the team from scrat
 | Area | Technology / version | Role in the project |
 |---|---|---|
 | **Language** | C++17 | Language standard used across all modules |
-| **GUI framework** | Qt 6 (`Widgets`, `Svg`) | Desktop UI, page navigation, SVG icons, window layouts |
-| **Computer vision** | OpenCV 4 (`core`, `imgproc`, `imgcodecs`, `videoio`) | Webcam capture, thresholding, perspective warp, barcode rendering |
+| **GUI & PDF framework** | Qt 6 (`Widgets`, `Svg`, `Gui` — `QPdfWriter`, `QSaveFile`) | Desktop UI, navigation, SVG icons, and atomic A4 PDF generation |
+| **Credential store** | `Qt6Keychain` (`0.18.0`, auto-fetched via CMake `FetchContent` if not installed) | Stores the 4-digit Manager PIN in macOS Keychain / Windows Credential Store |
+| **Computer vision** | OpenCV 4 (`core`, `imgproc`, `imgcodecs`, `videoio`, `objdetect`) — OpenCV 5 also supported (`+ geometry`) | Webcam capture, thresholding, perspective warp, barcode rendering |
 | **Build system** | CMake 3.16 or newer | Cross-platform build management |
 | **Compilers** | MSVC 2022 (v143+), Apple Clang 14+, GCC 10+ | Supported toolchains |
 
@@ -116,8 +128,9 @@ The Code 128 encoder, checksum, and decoder are **written by the team from scrat
 - A C++17 compiler (MSVC 2022, Apple Clang 14+, or GCC 10+)
 - **CMake** 3.16 or newer
 - **Qt 6** with the `Widgets` and `Svg` modules
-- **OpenCV 4** with the CMake config files installed
-- A webcam, for camera scanning
+- **OpenCV 4** (or OpenCV 5) with CMake config files installed
+- **Qt6Keychain** (optional to pre-install — CMake automatically fetches `v0.18.0` via `FetchContent` if not found locally, which requires network access on the first configure)
+- A webcam, for live barcode scanning
 
 ### Windows (Visual Studio 2022 + MSVC)
 
@@ -157,78 +170,90 @@ cmake --build build/eyeris-ui --parallel 4
 ./build/eyeris-ui/Eyeris.app/Contents/MacOS/Eyeris
 ```
 
-- `CMAKE_PREFIX_PATH` should point to your Qt 6 kit (the folder that contains `lib/cmake/Qt6`).
-- `OpenCV_DIR` should point to the folder that contains `OpenCVConfig.cmake`.
-- On macOS the build produces an app bundle, and the system asks for webcam permission the first time the camera starts.
+- `CMAKE_PREFIX_PATH` should point to your Qt 6 kit (the folder containing `lib/cmake/Qt6`).
+- `OpenCV_DIR` should point to the folder containing `OpenCVConfig.cmake`.
+- On macOS the build produces an app bundle, and the system requests webcam and Keychain permissions when first accessed.
 
 ### Linux and other setups
 
 The same CMake project applies. Point `CMAKE_PREFIX_PATH` at your Qt 6 kit and `OpenCV_DIR` at the folder containing `OpenCVConfig.cmake`, then build and run the `Eyeris` executable from the build directory.
 
-> **Run from the build output.** The `assets/` folder (UI icons and generated barcode PNGs) must be reachable by the executable, so launch the app from the build output rather than copying the binary elsewhere.
+> **Runtime assets and data:** CMake automatically copies `assets/` into the build output (`<exe-dir>/assets`, or `Eyeris.app/Contents/Resources/assets` on macOS). POS records are stored in the project's git-ignored `data/` folder (`EYERIS_PROJECT_DATA_DIR`), guarded by a single-instance lock (`data/.eyeris.lock`).
+
+### Importing an Increment 2 Catalogue
+
+Eyeris detects legacy Increment 2 `data/` folders at startup and refuses to mix or overwrite formats. To migrate an existing Increment 2 product catalogue into a fresh, empty Increment 3 `data/` directory:
+
+```powershell
+.\build\Release\Eyeris.exe --import-increment2-catalogue "<path-to-increment2-data-dir>"
+```
+
+The importer validates legacy products and barcode PNGs, creates placeholder categories (`Category <prefix>` / `CAT<prefix>`), converts Increment 2 per-unit tax amounts into percentage basis points, copies the PNG assets, and registers all imported barcodes in `PosMeta.txt`.
 
 ---
 
 ## Using the Application
 
-The window has a persistent **navigation sidebar** on the far left and two working panels beside it:
+Launching Eyeris displays the **Launch Screen** with two role buttons:
+
+- **Cashier:** enters directly into **Current Order** with access to **Current Order** and **Order History**.
+- **Manager:** on first use, sets a 4-digit Manager PIN (`Set Manager PIN`); on subsequent launches, enters the PIN to unlock **Products & Discounts**, **Reports**, **Order History**, and **Settings**.
+
+Click **Switch Role** at the bottom of the sidebar at any time to lock the session and return to the launch screen.
 
 ```text
-+------------------+--------------------------------------+------------------------------------+
-| SIDEBAR          | CENTRE PANEL (Working List / Cart)   | RIGHT PANEL (Context / Inspector)  |
-|                  |                                      |                                    |
-| [1] Place Order  | Current Order items, inline qty (+/-)| Live Camera Feed, Scanned Product  |
-|     (Current)    | Customer Name, Totals & Bill buttons | Stock, Description, Qty, Add to Cart|
-|                  |                                      |                                    |
-| [2] Order History| Scrollable list of past non-archived | Complete saved bill inspector,     |
-|     (Past Orders)| orders (Order#, Date, Customer, PKR) | Payment inputs, Mark as Paid, Archive|
-|                  |                                      |                                    |
-| [3] Product      | Tabs: [View Catalogue] [Add Product] | Selected Product Specs & Barcode   |
-|     Catalogue    | Product list, prices, stock status   | Edit/Restock form, Delete Product  |
-+------------------+--------------------------------------+------------------------------------+
++-----------------------+------------------------------------+------------------------------------+
+| SIDEBAR               | CENTRE PANEL (List / Controls)     | RIGHT PANEL (Inspector / Details)  |
+|                       |                                    |                                    |
+| [1] Current Order     | Cart items, inline qty (+/-),      | Live Camera Feed, Scanned Product  |
+|     (Cashier)         | Held Orders, Customer, Payment     | details, stock, tax, discount      |
+|                       |                                    |                                    |
+| [2] Order History     | [History] [Archives] tabs          | Saved bill, PDF actions, Resume    |
+|     (Cashier/Manager) | Order list & status badges         | (Cashier), Edit Paid Quantities    |
+|                       |                                    |                                    |
+| [3] Products &        | [Products] [Categories] [Discounts]| Selected product/category editor,  |
+|     Discounts (Mgr)   | Lists & Add buttons                | barcode preview, season/special    |
+|                       |                                    |                                    |
+| [4] Reports (Mgr)     | Report type, Period, Custom dates, | KPI tiles & tabular report output  |
+|                       | Payment modes, Unit filter         | (Sales, Mix, Top 10, Stock)        |
+|                       |                                    |                                    |
+| [5] Settings (Mgr)    | Change 4-digit Manager PIN card (Current PIN, New PIN, Confirm new PIN)   |
+| [Switch Role]         | Locks session & returns to Launch Screen                                |
++-----------------------+------------------------------------+------------------------------------+
 ```
 
-There are two roles. The **Cashier** operates the register (Current Order and Order History). The **Store Manager** inherits everything the Cashier can do and is also responsible for the **Product Catalogue**.
+### Page 1: Current Order (Cashier)
 
-### Page 1: Current Order (Place Order)
+1. **Scan.** The camera starts automatically. A scan adds `1` Count item or `1.000 kg` Weight (with an audio beep) and displays the product's full specifications and live availability on the right. If the default exceeds available stock (while stock > 0), the row opens as pending so you can enter a valid quantity.
+2. **Adjust quantity.** Type a replacement total in the row's quantity box and press `Enter` (`Escape` cancels; `0` removes the row), or click `+` / `−` (`1` for Count, `0.5 kg` for Weight).
+3. **Bill or Hold.**
+   - **Generate Bill (`Paid`):** enter Customer Name (required), optional Contact, Payment Amount (auto-filled until edited; exact total required for `Card`/`Wallet`), Payment Mode (`Cash`, `Card`, `Wallet`), and optional Merchant. Click **Generate Bill** to save, generate the PDF, and open **Order History** on the new bill.
+   - **Put on Hold (`OnHold`):** enter Customer Name and click **Put on Hold**. Stock is reserved (not deducted), no payment is recorded, and checkout stays on **Current Order**.
+4. **Resume.** With an empty cart and no uncommitted draft, pick an order from **Held Orders** (or click **Resume Order** in **Order History**). The order reprices live against the current catalogue and active promotions; click **Discard Resumed Draft** to cancel without altering the hold.
 
-[![Current Order page](documentation/Increment%202/Diagrams/Eyeris-1%28curr-ord%29.jpeg)](documentation/Increment%202/Diagrams/Eyeris-1%28curr-ord%29.jpeg)
+### Page 2: Order History (Cashier & Manager)
 
-1. **Scan.** The camera starts when you open the page. A scan adds one Count item or 1.000 kg to the cart. The right panel keeps the last scanned product's details visible.
-2. **Adjust the quantity.** Type a replacement total in the selected cart quantity field and press Enter. If the default exceeds stock, enter a quantity within the stock limit. The `+` and `-` controls also work, and `0` removes the row.
-3. **Bill.**
-   - **Generate Bill (Paid):** enter the Customer Name (required), an optional Contact, the Payment Amount (must equal the payable total), the Payment Mode (`Cash`, `Card`, `Wallet`), and the Merchant, then click **Generate Bill**. The cart clears and **Order History** opens with the new order selected.
-   - **Put on Hold:** enter the Customer Name and click **Put on Hold**. The order is saved as `OnHold` without deducting stock, and checkout stays on Current Order.
-4. **Resume.** Click **Held Orders**, then choose a saved order. Edit its quantities or keep scanning, then pay or put the order back on hold.
+1. **Inspect.** Switch between **History** and **Archives** tabs. Select an order to inspect its saved bill, line-level tax and discounts, totals, rounding adjustment, payment record, and any post-payment adjustment log.
+2. **Bill PDF.** For non-archived `Paid` bills without recovery warnings, click **Open Bill PDF** to view the saved A4 receipt, or **Generate Bill PDF** if a PDF needs to be created/regenerated.
+3. **Resume Order (Cashier-only).** Select an active `OnHold` order and click **Resume Order** to bring it back into **Current Order** for live repricing and payment.
+4. **Edit Paid Quantities (`Modified` / `Complete Refund`).** Eligible non-archived `Paid` bills within **168 hours** of original payment show **Edit Paid Quantities**. Adjust line quantities (setting all to `0` issues a **Complete Refund**) and choose sellable `Restock quantity` for any reductions. A live preview shows the refund or additional amount due. Enter a 4-digit Manager PIN, click **Approve**, and then **Confirm Settlement**.
+5. **Archive / Unarchive.** Click **Archive Order** to move an order to **Archives** (deleting a paid bill's PDF safely via staging). **Unarchive Order** restores it; for `OnHold` orders, Eyeris verifies that stock can be re-reserved first.
 
-### Page 2: Order History (Past Orders)
+### Page 3: Products & Discounts (Manager)
 
-[![Order History page](documentation/Increment%202/Diagrams/Eyeris-2%28past-ord%29.jpeg)](documentation/Increment%202/Diagrams/Eyeris-2%28past-ord%29.jpeg)
+- **Products tab:** browse items with live `Available` stock, unit price, and **Out of stock** / **Fully reserved** badges. Select an item to inspect `On hand`, `Reserved`, and `Available`, edit price/tax %/discount/category, delete (if unreferenced by active holds), or click **Add Product** and **Generate Barcode Preview** to create a new item with an auto-allocated category-prefix barcode.
+- **Categories tab:** create, edit, or delete categories (`10`–`99` ID prefixes). Deletion is blocked if products belong to the category or barcodes were ever issued under its prefix.
+- **Discounts tab:** manage **Saved seasons** (edit dates, percentage, and enabled state — at most one active season at a time), use **Create a season**, and configure the **Special discount** (`0%–8%`).
 
-1. **Inspect.** The centre list shows every non-archived order (Order ID, customer, date / time, payable amount, status `Paid` or `OnHold`). Click one to see its saved bill in the right panel.
-2. **Mark as Paid (held orders).** Select an `OnHold` order, enter the Payment Mode, Merchant, and Amount, and click **Mark as Paid**. A fresh live stock check runs first. If stock is available, it is deducted and the order becomes `Paid` under its original Order ID and Bill ID.
-3. **Archive.** Click **Archive** to move the order from History to the Archives tab. The original bill and payment status remain available there for read-only inspection.
+### Page 4: Reports (Manager)
 
-### Page 3: Product Catalogue (Store Manager)
+1. Pick a **Report type** (`Incomplete Orders`, `Completed Orders`, `Cash Sales`, `All Sales`, `Payment Mix`, `Top Ten Sold`, `Highest Remaining Stock`, `Lowest Remaining Stock`).
+2. Adjust the dynamic filters shown for that report: **Period** (`Day`, `Week`, `Month`, `Year`, `All time`, `Custom dates` with `From`/`To` pickers), **Payment methods** (`Cash`, `Card`, `Wallet`), or **Measurement unit** (`Count and Weight`, `Count`, `Weight`).
+3. Click **Generate Report** to populate the KPI summary tiles and results table.
 
-[![Product Catalogue page](documentation/Increment%202/Diagrams/Eyeris-3%28prod-cat%29.jpeg)](documentation/Increment%202/Diagrams/Eyeris-3%28prod-cat%29.jpeg)
+### Page 5: Settings (Manager)
 
-**View Catalogue tab**
-
-- Browse all products (acronym, name, price, stock). Zero-stock items show an **Out of stock** badge.
-- Select a product to see its full specification and barcode image.
-- **Edit and restock:** change the stock, price, tax, discount, and other details. The barcode number cannot be changed, and the measurement unit cannot be changed while an `OnHold` order references the product.
-- **Delete Product:** blocked with an error if an `OnHold` order references the product.
-
-**Add Product tab**
-
-1. Fill in Name, Acronym (max 8 characters), Unit (`Count` or `Weight`), Unit Price (PKR), Tax per unit, Discount per unit, Initial Stock, and a unique 6-digit barcode (`100000`–`999999`, no leading zero).
-2. Click **Generate Preview** to validate the barcode and see the Code 128 image.
-3. Click **Save Product**. The app allocates the next Product ID, saves the barcode PNG into `assets/`, and writes the record to `Product.txt`.
-
-### Increment 1 tools
-
-The standalone barcode generator, uploaded-image reader, and single webcam scan from Increment 1 remain part of the application. Their original design notes are in `documentation/Increment 1/`.
+Use the **Change PIN** card to update the 4-digit Manager PIN (`Current PIN`, `New PIN`, `Confirm new PIN`, **Save PIN**). The updated PIN applies immediately to Manager login and paid-bill edit approvals.
 
 **Tips for a good scan:** keep the whole barcode in view including the white margins on each side, use even lighting without glare, show only one barcode at a time, and hold it steady and large enough in the frame.
 
@@ -236,29 +261,33 @@ The standalone barcode generator, uploaded-image reader, and single webcam scan 
 
 ## Architecture & System Flow
 
-The backend is split into small services that receive their dependencies by reference at construction (non-owning dependency injection). The Qt UI layer (`PosWindow`, `src/app/main.cpp`) sits on top and calls the services.
+Services are composed by non-owning reference dependency injection in `src/app/main.cpp`. The Qt UI layer (`PosWindow`, `ManagerCataloguePage`, `ReportsPage`) sits on top and coordinates user workflows across the domain, storage, PDF, barcode, and credential-store services.
 
 ```mermaid
 flowchart TD
-    UI["PosWindow / main.cpp<br/>Qt 6 UI layer"]
+    UI["PosWindow / ManagerCataloguePage /<br/>ReportsPage / main.cpp<br/>Qt 6 UI layer"]
+    PIN["ManagerPinService<br/>Qt6Keychain OS credential store"]
 
-    subgraph FRONT["Cashier-facing services"]
+    subgraph FRONT["Cashier, history & PDF services"]
         SCAN["PosScanner<br/>continuous camera scan"]
-        CART["CartService<br/>working cart"]
-        CHK["CheckoutService<br/>generate bill"]
-        HIST["HistoryService<br/>list, markPaid, archive"]
+        CART["CartService<br/>working cart & resumed hold"]
+        CHK["CheckoutService<br/>quote, bill, hold, paid edits"]
+        HIST["HistoryService<br/>list, archive, PDF recovery"]
+        PDF["BillPdfService<br/>A4 QPdfWriter + QSaveFile"]
     end
 
-    subgraph CORE["Domain services"]
-        PROD["ProductService<br/>catalogue and stock"]
-        PRICE["PricingCalculator<br/>paisa arithmetic"]
+    subgraph CORE["Domain & analytics services"]
+        PROD["ProductService<br/>categories, catalogue, reservations"]
+        DISC["DiscountService<br/>seasons & special discount"]
+        PRICE["PricingCalculator<br/>128-bit integer math"]
+        REP["ReportService<br/>8 analytical reports"]
         IDS["IdGenerator<br/>product, order, bill IDs"]
         ASSET["BarcodeAssetService<br/>barcode PNG assets"]
     end
 
     subgraph STORE["Storage"]
         IPOS["IPosStore (interface)"]
-        POS["PosStorage<br/>Product / Order / OrderDetail / Bill .txt"]
+        POS["PosStorage<br/>8 .txt files + atomic staging"]
     end
 
     subgraph INC1["Reused Increment 1"]
@@ -272,20 +301,28 @@ flowchart TD
     UI --> CHK
     UI --> HIST
     UI --> PROD
+    UI --> DISC
+    UI --> REP
+    UI --> PIN
 
     SCAN --> SRC
     SCAN --> DEC
     CART --> PROD
-    CART --> PRICE
+    CHK --> IPOS
     CHK --> PROD
     CHK --> PRICE
+    CHK --> DISC
     CHK --> IDS
-    CHK --> IPOS
-    HIST --> PROD
+    CHK --> HIST
     HIST --> IPOS
+    HIST --> PROD
+    HIST --> PDF
+    REP --> IPOS
+    REP --> PROD
     PROD --> IPOS
-    PROD --> IDS
     PROD --> ASSET
+    PROD --> IDS
+    DISC --> IPOS
     ASSET --> GEN
     POS -.implements.-> IPOS
 ```
@@ -296,15 +333,15 @@ flowchart TD
 flowchart LR
     CAM["Webcam frame"] -->|"ImageSource::nextFrame"| LOC["Locate and straighten barcode"]
     LOC --> DEC["BarcodeDecoder::decode"]
-    DEC --> CHG{"New barcode presentation?"}
-    CHG -->|"No"| KEEP["Keep current product and quantity"]
+    DEC --> CHG{"New presentation?<br/>(4 absent polls & 800 ms)"}
+    CHG -->|"No"| KEEP["Keep current cart row"]
     CHG -->|"Yes"| LOOK["ProductService::findByBarcode"]
-    LOOK -->|"Found"| SHOW["Show name, price, stock"]
     LOOK -->|"Not found"| NF["Product not found in catalogue"]
-    SHOW --> ADD["Add 1 item or 1.000 kg to the cart"]
-    ADD --> STK{"hasStock for existing + requested?"}
-    STK -->|"Yes"| ROW["Merge or create cart row, recalculate totals"]
-    STK -->|"No"| WARN["Show stock limit and open inline quantity editor"]
+    LOOK -->|"Found"| STK{"available = onHand - reserved<br/>(excl. resumed hold)"}
+    STK -->|"Default fits"| ROW["Add 1 item / 1.000 kg & play beep"]
+    STK -->|"Default exceeds available > 0"| PEND["Open pending quantity prompt"]
+    STK -->|"Zero available"| WARN["Show stock deficit error"]
+    ROW --> QT["CheckoutService::quote<br/>(PricingCalculator + DiscountService)"]
 ```
 
 ### Generate Bill (Paid)
@@ -314,121 +351,167 @@ sequenceDiagram
     actor C as Cashier
     participant UI as PosWindow
     participant CK as CheckoutService
+    participant DS as DiscountService
     participant PS as ProductService
     participant PC as PricingCalculator
     participant ID as IdGenerator
     participant ST as IPosStore
+    participant HS as HistoryService / BillPdfService
 
-    C->>UI: Enter customer and payment, click Generate Bill
+    C->>UI: Enter customer & payment, click Generate Bill
     UI->>CK: generateBill(items, customer, payment, Paid, timestamp)
-    CK->>PS: Validate product exists, unit unchanged, stock sufficient
-    CK->>PC: calculate(items)
+    CK->>DS: termsFor(timestamp)
+    CK->>PS: Validate products, units & available stock
+    CK->>PC: calculate(lines, terms)
     CK->>ID: saleIds(data, timestamp)
     CK->>PS: deductStock(products, lines)
-    CK->>ST: save(data)
+    CK->>ST: save(data) (atomic staging)
+    CK->>HS: generate A4 PDF (data/bills/<billId>.pdf)
     CK-->>UI: Result of SaleRecord
-    UI-->>C: Cart cleared, Order History opens on the new bill
+    UI-->>C: Cart cleared, Order History opens on new bill
 ```
 
-### Mark a held order as paid
+### Edit Paid Bill / Complete Refund
 
 ```mermaid
 sequenceDiagram
-    actor C as Cashier
+    actor U as Cashier / Manager
     participant UI as PosWindow
-    participant HS as HistoryService
-    participant PS as ProductService
+    participant CK as CheckoutService
+    participant PIN as ManagerPinService
     participant ST as IPosStore
+    participant PDF as BillPdfService
 
-    C->>UI: Select OnHold order, enter payment, click Mark as Paid
-    UI->>HS: markPaid(orderId, payment)
-    HS->>ST: read()
-    HS->>PS: hasStock for every line (fresh live check)
-    alt Stock available
-        HS->>PS: deductStock(products, lines)
-        HS->>ST: save(data) with status Paid, same Order ID and Bill ID
-        HS-->>UI: Result of SaleRecord
-    else Stock depleted meanwhile
-        HS-->>UI: Error, order stays OnHold, nothing deducted
-    end
+    U->>UI: Edit quantities & restock counts
+    UI->>CK: previewPaidEdit(billId, lines, now)
+    CK-->>UI: Check 168h window & preview refund/delta
+    U->>UI: Manager enters 4-digit PIN, clicks Approve
+    UI->>PIN: approvePaidEdit(pin, draft)
+    PIN-->>UI: ManagerApproval (bound to exact draft)
+    U->>UI: Click Confirm Settlement
+    UI->>CK: applyPaidEdit(draft, approval, now)
+    CK->>CK: Verify draft match, revision & 168h cutoff
+    CK->>ST: Apply stock diff, append BillAdjustment, save()
+    CK->>PDF: Regenerate data/bills/<billId>.pdf
+    CK-->>UI: Updated SaleRecord (Modified / Complete Refund)
 ```
 
 ---
 
 ## Data Storage & File Formats
 
-Eyeris keeps `Product.txt`, `Order.txt`, `OrderDetail.txt`, and `Bill.txt` in the checkout's `data/` folder. Product PNGs are under `data/barcodes/`. The path saved in `Product.txt` is relative to `data/`. Git ignores this runtime folder.
+Eyeris stores all operational data in the project's git-ignored `data/` folder:
 
-The four record files are UTF-8 plain text, one record per line. Fields are separated by spaces, and string fields are wrapped in double quotes with `std::quoted`. Records end with `#` (except `OrderDetail.txt`). Storage is hidden behind the `IPosStore` interface, so the file format can change without touching the services.
+- **8 UTF-8 plain-text record files:** `PCategory.txt`, `Product.txt`, `Order.txt`, `OrderDetail.txt`, `Bill.txt`, `BillDetail.txt`, `Seasons.txt`, `PosMeta.txt`
+- **Generated barcode PNGs:** `data/barcodes/<6-digit-barcode>.png` (referenced relative to `data/` as `"barcodes/<barcode>.png"`)
+- **Generated A4 bill PDFs:** `data/bills/<9-digit-billId>.pdf` (referenced relative to `data/` as `"bills/<billId>.pdf"`; archive deletions stage through `.pdf.archiving`)
+- **Single-instance lock & atomic staging:** `data/.eyeris.lock` prevents concurrent launches. Saves write through staged directories (`before/`, `after/`, `prepared`, `committed`, `.absent`) with automatic crash recovery or rollback on startup load.
+- **Manager PIN:** stored in the OS credential store via `Qt6Keychain` (service `"Eyeris"`, key `"manager-pin"`) — **never** stored under `data/`.
 
-**Units:** money is stored in **paisas** (`45000` = PKR 450.00). Quantities and stock are stored in **thousandths** (`50000` = 50 items, `1500` = 1.5 kg).
+**Units (In-memory vs On-disk):**
+- **In-memory (`src/pos/PosTypes.h`):** money is `int64_t` **paisas** (`100 = PKR 1.00`), quantities are `int64_t` **thousandths** (`1000 = 1 item / 1.000 kg`), rates are `int32_t` **basis points** (`100 = 1.00%`).
+- **On-disk (`src/storage/PosStorage.cpp`):** strings use C++ `std::quoted` (single-line double-quoted), booleans are unquoted `true`/`false`, absent optional scalars are `-`, money and percentages use **2 decimal places** (`450.00`, `17.00`), `Count` quantities are **whole integers** (`5`), and `Weight` quantities use **3 decimal places** (`2.500`).
 
-### `Product.txt`
-
-```text
-"id" "barcode" "acronym" "name" unit unitPrice taxPerUnit discountPerUnit available "barcodeImagePath" #
-```
-
-Example:
-
-```text
-"100001" "123456" "TEA-BLK" "Black Tea 250g" count 450.00 76.50 0.00 50 "barcodes/123456.png" #
-```
-
-### `Order.txt`
+### 1. `PCategory.txt` (`#`-terminated)
 
 ```text
-"orderId" "YYYY-MM-DD" "HH:mm:ss" "customerName" "customerContact" status paymentAmount paymentMode "merchant" #
+"<categoryId>" "<name>" "<acronym>" #
 ```
-
-Example (the 8-digit Order ID ends in the day of the month):
 
 ```text
-"20261119" "2026-11-19" "14:32:00" "Ali Khan" "03001234567" paid 52650 cash "-" #
+"10" "Beverages" "BEV" #
 ```
 
-### `OrderDetail.txt`
-
-No `#` terminator.
+### 2. `Product.txt` (`#`-terminated)
 
 ```text
-"orderId" "productId" "barcode" quantity
+"<id>" "<barcode>" "<categoryId>" "<acronym>" "<name>" <unit> <unitPrice> <taxRate%> <discountPerUnit> <onHand> "<barcodeImagePath>" #
 ```
-
-Example:
 
 ```text
-"20261119" "P001" "123456" 1000
+"1" "100001" "10" "BLKTEA" "Black Tea" weight 150.00 17.00 5.00 100.000 "barcodes/100001.png" #
 ```
 
-### `Bill.txt`
+### 3. `Order.txt` (`#`-terminated)
 
-Newly generated bills include captured tax rates for resuming an order.
+Stores the **original/first** payment tender values; subsequent paid-edit adjustments live in `PosMeta.txt`.
 
 ```text
-"billId" "customerName" "orderId" rates ["acronym" unitPrice discountPerUnit quantity taxPerUnit]... subtotal tax discount payable status #
+"<orderId>" "<createdDate>" "<createdTime>" <epochSeconds> "<customerName>" "<customerContact>" <orderStatus> <archived> <paymentMode|-> "<merchant>" <firstAmountReceived> <firstChangeReturned> #
 ```
-
-The cashier-flow build also reads the earlier format:
 
 ```text
-"billId" "customerName" "orderId" ["acronym" unitPrice discountPerUnit quantity]... subtotal tax discount payable status #
+"00000426" "2026-11-26" "10:59:25" 1795690765 "Zeeshan" "03001234567" paid false cash "" 1100.00 25.00 #
 ```
 
-Each line item repeats four fields (`acronym`, `unitPrice`, `discountPerUnit`, `quantity`), followed by the four totals, the status, and `#`. Illustrative example with a 9-digit Bill ID:
+### 4. `OrderDetail.txt` (no `#`)
 
 ```text
-"300000001" "Ali Khan" "20261119" "TEA-BLK" 45000 0 1000 45000 7650 0 52650 paid #
+"<orderId>" "<productId>" "<barcode>" <quantity>
 ```
 
-### Status values
+```text
+"00000426" "1" "100001" 1.000
+```
 
-| Order status | Meaning |
-|---|---|
-| `InProgress` | Working state in the data model, before a bill is saved |
-| `OnHold` | Bill saved, payment not recorded, stock not deducted |
-| `Paid` | Payment recorded and stock deducted |
-| `Archived` | Hidden from the active history list, records preserved |
+### 5. `Bill.txt` (no `#`)
+
+`totalAmountReceived` reflects the initial tender plus all positive adjustment deltas.
+
+```text
+"<billId>" "<customerName>" "<orderId>" <subtotal> <tax> <productDiscount> <payable> <totalAmountReceived> <changeReturned> <billStatus> <seasonalDiscount> <specialDiscount> "<billDate>" "<billTime>"
+```
+
+```text
+"000000004" "Zeeshan" "00000426" 150.00 24.65 5.00 170.00 170.00 0.00 paid 0.00 0.00 "2026-11-26" "10:59:25"
+```
+
+### 6. `BillDetail.txt` (no `#`)
+
+```text
+"<billId>" "<acronym>" <unitPrice> <quantity> <lineProductDiscount>
+```
+
+```text
+"000000004" "BLKTEA" 150.00 1.000 5.00
+```
+
+### 7. `Seasons.txt` (`#`-terminated)
+
+```text
+"<startDate>" "<endDate>" <rate%> <active> #
+```
+
+```text
+"2026-11-01" "2026-11-30" 10.00 true #
+```
+
+### 8. `PosMeta.txt` (tagged `#`-terminated records)
+
+Stores schema version, special discount settings, permanently issued barcodes, bill metadata/PDF paths, historical line snapshots, and paid-edit adjustment revisions:
+
+```text
+format 3 #
+special <rate%> <active> #
+issued "<barcode>" #
+bill "<billId>" <paidEpochSeconds|-> <seasonalRate%> <specialRate%> <signedRoundingAdj> <billChange> <revision> "<bills/billId.pdf>"|- #
+line "<billId>" <1-based-ordinal> "<productId>" "<historicalName>" <unit> <taxRate%> <discountPerUnit> <lineTax> #
+adjust "<billId>" <revision> "<date>" "<time>" <epochSeconds> <signedAmountDelta> <signedProductDiscDelta> <signedSeasonalDiscDelta> <signedSpecialDiscDelta> #
+adjust-line "<billId>" <revision> "<productId>" <previousQty> <newQty> <restockQty> #
+```
+
+### Status Values
+
+| Field | Values | Meaning |
+|---|---|---|
+| `OrderStatus` | `InProgress` | In-memory working checkout state (never persisted to disk) |
+| | `OnHold` | Unpaid order reserving saved stock quantities |
+| | `Paid` | Completed sale with stock deducted and bill PDF generated |
+| `BillChange` | `Unchanged` | Paid bill as originally billed (no badge) |
+| | `Modified` | Paid bill adjusted via Manager-approved edit within 168 hours |
+| | `CompleteRefund` | All paid-bill quantities edited to `0` |
+| `archived` | `true` / `false` | Hides order in **Archives**; deletes paid bill PDF safely |
+| `Bill.txt` `billStatus` | `on-hold`, `paid`, `refunded`, `archived` | Derived status (`archived` takes precedence, then `refunded` for `CompleteRefund`) |
 
 ---
 
@@ -436,81 +519,115 @@ Each line item repeats four fields (`acronym`, `unitPrice`, `discountPerUnit`, `
 
 ```text
 ISE-Project/
-├── CMakeLists.txt                         # CMake build script
-├── README.md                              # This file
-├── .gitignore                             # Git ignore rules
+├── CMakeLists.txt                              # CMake build script (Qt 6, QtKeychain, OpenCV)
+├── README.md                                   # This file
+├── .gitignore                                  # Ignores build/, data/, logs, and local scratch files
 ├── src/
-│   ├── app/                               # Application entry point
-│   │   └── main.cpp
-│   ├── ui/                                # PosWindow
-│   ├── barcode/                           # Barcode engine, camera and scanner
-│   ├── pos/                               # POS services and shared types
-│   └── storage/                           # Storage interface, implementation and IDs
-├── assets/                                # UI icons and generated barcode PNGs
+│   ├── app/                                    # Application entry point & OS credential-store PIN
+│   │   ├── main.cpp
+│   │   ├── ManagerPinService.h
+│   │   └── ManagerPinService.cpp
+│   ├── ui/                                     # Qt 6 GUI pages and shared controls
+│   │   ├── PosWindow.h / .cpp                  # Launch/PIN, sidebar, Current Order, History, Settings
+│   │   ├── ManagerCataloguePage.h / .cpp       # Products, Categories & Discounts tabs
+│   │   └── ReportsPage.h / .cpp                # 8-report Manager analytics page
+│   ├── barcode/                                # Code 128 engine, camera localizer & POS scanner
+│   │   ├── BarcodeAssetService.h / .cpp
+│   │   ├── BarcodeDecoder.h / .cpp
+│   │   ├── BarcodeImageIO.h / .cpp
+│   │   ├── BarcodePlotter.h / .cpp
+│   │   ├── PosScanner.h / .cpp
+│   │   ├── ReaderContracts.h
+│   │   ├── barcodeGenerator.h / .cpp
+│   │   └── camera-harness.h / .cpp
+│   ├── pos/                                    # Domain types, POS services, PDF & reporting
+│   │   ├── PosTypes.h
+│   │   ├── ProductService.h / .cpp
+│   │   ├── CartService.h / .cpp
+│   │   ├── PricingCalculator.h / .cpp
+│   │   ├── DiscountService.h / .cpp
+│   │   ├── CheckoutService.h / .cpp
+│   │   ├── HistoryService.h / .cpp
+│   │   ├── BillPdfService.h / .cpp
+│   │   └── ReportService.h / .cpp
+│   └── storage/                                # Storage interface, atomic persistence & IDs
+│       ├── IPosStore.h
+│       ├── PosStorage.h / .cpp
+│       └── IdGenerator.h / .cpp
+├── assets/                                     # UI branding artwork and SVG icons
 │   ├── arrow-right.svg
 │   ├── chevron-left.svg
-│   └── eyeris-background.png
-└── documentation/                         # Project design documents and diagrams
-    ├── Decisions.md                       # Architecture and design decisions register
-    ├── Increment 1/                       # Increment 1 documentation and diagrams
-    │   ├── Increment 1 Requirements.md
-    │   ├── Program Flow.md
-    │   ├── increment1_meetingnotes.md
-    │   ├── UML-diagram.png
-    │   └── usecase_diagram.png
-    └── Increment 2/                       # Increment 2 documentation and diagrams
-        ├── Increment 2 Requirements.md
-        ├── Increment2proposal.md
-        ├── Interface Design.md
-        ├── Proposed System Design.md
-        ├── Meeting Notes.md
-        ├── Increment2_UML_Class_Structure.md
-        ├── Increment2_UseCase_Specification.md
-        └── Diagrams/
-            ├── UML-Backend.png            # Complete backend class diagram
-            ├── UML-DataRecords.png        # Shared data structures diagram
-            ├── use-case-diagram.png       # Complete POS use case diagram
-            ├── Eyeris-1(curr-ord).jpeg    # UI screenshot: Current Order page
-            ├── Eyeris-2(past-ord).jpeg    # UI screenshot: Order History page
-            └── Eyeris-3(prod-cat).jpeg    # UI screenshot: Product Catalogue page
+│   ├── eyeris-app-background.png
+│   ├── eyeris-background.png
+│   ├── eyeris-brand-panel.png
+│   ├── eyeris-sidebar-background.png
+│   └── eyeris-wordmark.png
+└── documentation/                              # Project design documents, specs & diagrams
+    ├── Decisions.md                            # Architecture and design decisions register (Inc. 1–3)
+    ├── Increment 1/                            # Historical Increment 1 requirements, flow & notes
+    ├── Increment 2/                            # Historical Increment 2 requirements, design & notes
+    └── Increment 3/
+        ├── Increment3proposal.md               # Complete Increment 3 specification & architecture
+        └── Diagrams/                           # Completed Eyeris use case & UML class diagrams
+            ├── eyeris_usecase.png              # Complete Eyeris POS use case diagram
+            ├── inc3_fig1.png                   # Fig 1: System Overview
+            ├── inc3_fig2.png                   # Fig 2: Sales & Checkout Services
+            ├── inc3_fig3.png                   # Fig 3: Catalogue, Reporting, Access & Storage
+            ├── inc3_fig4.png                   # Fig 4: Barcode Scanning & Generation
+            └── inc3_fig5.png                   # Fig 5: Catalogue & Pricing Records
 ```
 
 ---
 
 ## UML Diagrams & Module Reference
 
-Click any diagram to open it full size.
+Click any diagram to open it full size. The Qt UI layer (`PosWindow`, `ManagerCataloguePage`, `ReportsPage`, `main.cpp`) is intentionally omitted from the backend UML class diagrams.
 
 ### Use Case Diagram
 
-[![Use Case Diagram](documentation/Increment%202/Diagrams/use-case-diagram.png)](documentation/Increment%202/Diagrams/use-case-diagram.png)
+[![Use Case Diagram](documentation/Increment%203/Diagrams/eyeris_usecase.png)](documentation/Increment%203/Diagrams/eyeris_usecase.png)
 
-### Backend Class Diagram
+### Fig 1 — System Overview
 
-[![Backend Class Diagram](documentation/Increment%202/Diagrams/UML-Backend.png)](documentation/Increment%202/Diagrams/UML-Backend.png)
+[![Fig 1 — System Overview](documentation/Increment%203/Diagrams/inc3_fig1.png)](documentation/Increment%203/Diagrams/inc3_fig1.png)
 
-### Shared Data Records Diagram
+### Fig 2 — Sales & Checkout Services
 
-[![Data Records Diagram](documentation/Increment%202/Diagrams/UML-DataRecords.png)](documentation/Increment%202/Diagrams/UML-DataRecords.png)
+[![Fig 2 — Sales & Checkout Services](documentation/Increment%203/Diagrams/inc3_fig2.png)](documentation/Increment%203/Diagrams/inc3_fig2.png)
 
-The full class dictionary, relationship list, and PlantUML / Mermaid source are in [`Increment2_UML_Class_Structure.md`](documentation/Increment%202/Increment2_UML_Class_Structure.md). The user interface (`PosWindow`, `src/app/main.cpp`) is intentionally not part of the class diagrams.
+### Fig 3 — Catalogue, Reporting, Access & Storage
+
+[![Fig 3 — Catalogue, Reporting, Access & Storage](documentation/Increment%203/Diagrams/inc3_fig3.png)](documentation/Increment%203/Diagrams/inc3_fig3.png)
+
+### Fig 4 — Barcode Scanning & Generation
+
+[![Fig 4 — Barcode Scanning & Generation](documentation/Increment%203/Diagrams/inc3_fig4.png)](documentation/Increment%203/Diagrams/inc3_fig4.png)
+
+### Fig 5 — Catalogue & Pricing Records
+
+[![Fig 5 — Catalogue & Pricing Records](documentation/Increment%203/Diagrams/inc3_fig5.png)](documentation/Increment%203/Diagrams/inc3_fig5.png)
 
 ### Module Reference
 
 | Module | Files | Responsibility |
 |---|---|---|
-| **`IPosStore` / `PosStorage`** | `src/storage/IPosStore.h`, `src/storage/PosStorage.h/.cpp` | Abstract interface and file-backed persistence for `Product.txt`, `Order.txt`, `OrderDetail.txt`, and `Bill.txt`. |
-| **`IdGenerator`** | `src/storage/IdGenerator.h/.cpp` | Generates sequential 8-digit Order IDs, 9-digit Bill IDs, and product IDs. |
-| **`ProductService`** | `src/pos/ProductService.h/.cpp` | Product lookup, live inventory checks (`hasStock`), stock deduction (`deductStock`), and catalogue create / update / remove. |
-| **`BarcodeAssetService`** | `src/barcode/BarcodeAssetService.h/.cpp` | Reuses the Increment 1 encoder and renderer to preview barcodes and save barcode PNG assets under `assets/`. |
-| **`CartService`** | `src/pos/CartService.h/.cpp` | Manages working cart items, validates stock before adding, checks unit consistency, and calculates row totals. |
-| **`PricingCalculator`** | `src/pos/PricingCalculator.h/.cpp` | Pure calculator for subtotal, tax, discount, and payable using integer paisa math with half-paisa rounding up. |
-| **`PosScanner`** | `src/barcode/PosScanner.h/.cpp` | Continuous camera scanner adapter around `ImageSource` and `BarcodeDecoder`, filtering duplicate frame scans. |
-| **`CheckoutService`** | `src/pos/CheckoutService.h/.cpp` | Validates payments, deducts inventory, assigns IDs, and saves complete Paid or OnHold transactions. |
-| **`HistoryService`** | `src/pos/HistoryService.h/.cpp` | Lists non-archived orders, retrieves exact saved bills, completes payment via `markPaid`, and archives orders. |
-| **`ImageSource`** | `src/barcode/camera-harness.h/.cpp` | Low-level camera stream grabber, gradient-tensor localization, and perspective warping. |
-| **`BarcodeDecoder`** | `src/barcode/BarcodeDecoder.h/.cpp` | Strict Code 128 Set B decoder with Otsu binarization, 31-line sampling, and independent checksum verification. |
-| **`barcodeGenerator`, `BarcodePlotter`, `BarcodeImageIO`** | `src/barcode/barcodeGenerator.*`, `src/barcode/BarcodePlotter.*`, `src/barcode/BarcodeImageIO.*` | Increment 1 utilities: validation and Code 128 Set B encoding with Mod-103 checksum, barcode rendering to `cv::Mat` / `QImage`, and PNG saving. |
+| **`IPosStore` / `PosStorage`** | `src/storage/IPosStore.h`, `src/storage/PosStorage.h/.cpp` | Storage interface and atomic 8-file flat-file persistence with staging recovery and Increment 2 catalogue import. |
+| **`IdGenerator`** | `src/storage/IdGenerator.h/.cpp` | Allocates monotonic `productId`, 8-digit `orderId` (`<seq><DD>`), and 9-digit `billId` values. |
+| **`ManagerPinService`** | `src/app/ManagerPinService.h/.cpp` | Async 4-digit Manager PIN management via `Qt6Keychain` (`hasPin`, `initializePin`, `verifyPin`, `changePin`, `approvePaidEdit`). |
+| **`ProductService`** | `src/pos/ProductService.h/.cpp` | Categories (`10`–`99`), products, prefix barcode allocation/relabeling, stock reservations, shortage checks, and optimistic update checks. |
+| **`BarcodeAssetService`** | `src/barcode/BarcodeAssetService.h/.cpp` | Adapts the Increment 1 encoder/renderer to generate in-memory previews and save PNG labels under `data/barcodes/`. |
+| **`DiscountService`** | `src/pos/DiscountService.h/.cpp` | CRUD for `Season` promotions (single active at a time) and `SpecialDiscount` (`<= 8%`), plus active `PricingTerms` lookup. |
+| **`PricingCalculator`** | `src/pos/PricingCalculator.h/.cpp` | Pure 128-bit integer calculator for subtotals, 3-tier discounts, post-discount % tax, and whole-PKR half-up rounding. |
+| **`CartService`** | `src/pos/CartService.h/.cpp` | Working cart items and optional resumed `HeldCheckout`, checking live availability excluding the resumed hold's own reservation. |
+| **`PosScanner`** | `src/barcode/PosScanner.h/.cpp` | Continuous camera scanner around `ImageSource` and `BarcodeDecoder` with 4-poll / 800 ms re-arm deduplication. |
+| **`CheckoutService`** | `src/pos/CheckoutService.h/.cpp` | Quotes carts, saves `Paid`/`OnHold` bills, resumes held orders, and previews/commits Manager-approved paid-bill edits and refunds. |
+| **`HistoryService`** | `src/pos/HistoryService.h/.cpp` | Lists active/archived orders, manages archive/unarchive with hold-shortage checks, opens/generates bill PDFs, and runs startup PDF recovery. |
+| **`BillPdfService`** | `src/pos/BillPdfService.h/.cpp` | Generates and validates A4 bill PDFs (`QPdfWriter` + `QSaveFile`) and handles two-phase `.pdf.archiving` removal staging. |
+| **`ReportService`** | `src/pos/ReportService.h/.cpp` | Read-only generator for all 8 analytics reports across 6 periods with payment-mode and unit filters. |
+| **`PosWindow` / `ManagerCataloguePage` / `ReportsPage`** | `src/ui/PosWindow.h/.cpp`, `src/ui/ManagerCataloguePage.h/.cpp`, `src/ui/ReportsPage.h/.cpp` | Frameless Qt 6 desktop shell, Launch/PIN flow, Current Order, Order History, Products & Discounts, Reports, and Settings pages. |
+| **`ImageSource`** | `src/barcode/camera-harness.h/.cpp` | Low-level webcam stream grabber, gradient-tensor localization, and perspective warping. |
+| **`BarcodeDecoder`** | `src/barcode/BarcodeDecoder.h/.cpp` | Strict Code 128 Set B decoder with Otsu binarization, multi-line sampling, and independent Mod-103 checksum verification. |
+| **`barcodeGenerator`, `BarcodePlotter`, `BarcodeImageIO`** | `src/barcode/barcodeGenerator.*`, `src/barcode/BarcodePlotter.*`, `src/barcode/BarcodeImageIO.*` | Increment 1 utilities: Code 128 Set B encoding with Mod-103 checksum, `cv::Mat`/`QImage` rendering, and atomic PNG saving. |
 
 ---
 
@@ -518,15 +635,19 @@ The full class dictionary, relationship list, and PlantUML / Mermaid source are 
 
 | Failure / scenario | System behavior |
 |---|---|
-| **Camera hardware failure** | `PosScanner::poll()` returns `success = false`, camera polling stops, and an inline error is shown in the UI. |
-| **Insufficient inventory stock** | `CartService::addByBarcode()` blocks the addition and returns: *"Insufficient stock: X already in order + Y requested exceeds Z available."* |
-| **Product measurement unit changed** | Positive quantity changes and checkout are blocked: *"Product measurement unit has changed. Restore the original unit or remove this item from the order."* |
-| **Unregistered barcode scanned** | `success = true`, the preview continues, and *"Product not found in catalogue."* is shown. |
-| **Same barcode held in frame** | `PosScanner::poll()` sets `codeChanged = false`; the preview continues without re-adding or clearing the quantity. |
-| **Stock depleted at checkout** | Checkout aborts with an error. Cart items and inventory stay unchanged. |
-| **Held order's stock depleted** | `HistoryService::markPaid()` re-checks live stock. If another sale used it up, payment is rejected and the order stays `OnHold`. |
-| **Deleting a product in a held order** | `ProductService::remove()` is blocked: *"Cannot delete product referenced by an active on-hold order."* |
-| **Negative or invalid quantities** | Rejected at the input validation boundary before they reach the domain services. |
+| **Another Eyeris instance already running** | `data/.eyeris.lock` prevents startup and reports which data root is locked. |
+| **Legacy Increment 2 store or missing Increment 3 files** | Startup refuses to load or mix formats and instructs backing up legacy data or using `--import-increment2-catalogue`. |
+| **Staging directory / write failure** | Unresolved staging triggers recovery on load; failed saves roll back automatically from `before/` (or `.absent`) without corrupting data files. |
+| **Camera hardware failure** | `PosScanner::poll()` returns `success = false`, stops polling, and surfaces an inline error in **Current Order**. |
+| **Unregistered or held barcode** | Unknown codes display *"Product not found in catalogue."* Held barcodes are deduplicated until absent for 4 polls and 800 ms. |
+| **Insufficient available stock** | Blocked with *"Insufficient stock: X already in order + Y requested exceeds Z available."* (where `available = onHand - reserved`). |
+| **Reducing `onHand` below reserved holds / concurrent edit** | Blocked to protect active `OnHold` reservations; optimistic snapshot check rejects stale product updates. |
+| **Category or product deletion lock** | Categories with products or issued barcodes cannot be deleted; products referenced by active `OnHold` orders cannot be deleted or change unit. |
+| **Payment mismatch or stale quote** | `Card`/`Wallet` require exact `payable`; changed totals prompt re-review before completing payment. |
+| **Paid-bill edit rejected** | Blocked past **168 hours** from original payment, on revision mismatch, or without a `ManagerApproval` matching the exact `PaidEditDraft`. |
+| **Unarchiving an `OnHold` order without stock** | Order stays archived and lists every item requiring restock before it can be re-reserved. |
+| **Bill PDF failure / recovery warning** | Paid sales remain saved even if PDF rendering fails (retryable via **Generate Bill PDF**); corrupted or conflicted staged PDFs show an amber warning and disable unsafe PDF/archive actions. |
+| **Manager PIN errors** | Rejects non-4-digit PINs, incorrect PINs, overlapping PIN operations, or OS credential-store read/write failures with inline messages. |
 
 ---
 
@@ -534,19 +655,19 @@ The full class dictionary, relationship list, and PlantUML / Mermaid source are 
 
 | Decision | Outcome |
 |---|---|
-| Barcode symbology and libraries | **Code 128 Set B**, with the encoder, checksum, and decoder written by the team. No external barcode library is used. |
-| Storage abstraction | Services depend on the **`IPosStore` interface**, implemented by `PosStorage`. The file format is isolated behind it. |
-| Dependency injection | High-level services receive **non-owning references** to their dependencies at construction (`IPosStore&`, `ProductService&`, `PricingCalculator&`, `IdGenerator&`, `ImageSource&`, `BarcodeDecoder&`). |
-| Pure data records | Structs in `src/pos/PosTypes.h` (`Product`, `CartItem`, `SaleRecord`, `Totals`, and others) hold values only, with no behavior. |
-| Reuse of Increment 1 | `PosScanner` adapts the camera harness and decoder to continuous scanning, and `BarcodeAssetService` adapts barcode plotting and saving. |
-| Money and quantities | **Integer paisas and thousandths** everywhere. Half-paisa rounds up with `(rate * qty + 500) / 1000`. |
-| Price snapshots | A cart row keeps the price, tax, and discount captured when it was added, so catalogue edits cannot change an item already scanned. |
-| On-hold orders | Stock is **not** reserved or deducted when an order is put on hold. It is re-checked and deducted when the order is marked paid. |
-| Order integrity | Mark as Paid keeps the original Order ID and Bill ID. Archiving hides an order but never deletes its records. |
-| Referential locks | Deleting a product, or changing its unit, is blocked while an `OnHold` order references it. The barcode of an existing product is fixed. |
-| UI separation | The Qt UI layer is kept out of the backend services and class diagrams. |
+| Barcode symbology & libraries | **Code 128 Set B**, with encoder, checksum, localizer, and decoder written by the team. No external barcode library is used. |
+| Storage abstraction & atomicity | Services depend on `IPosStore`; `PosStorage` persists 8 flat files atomically via staged `before/`/`after/` commits with crash recovery. |
+| Dependency injection | Services receive **non-owning references** at construction in `src/app/main.cpp`. |
+| Pure data records | Structs in `src/pos/PosTypes.h` hold values only, separating state from service behavior. |
+| Manager authentication | 4-digit PIN stored in the OS credential store via **`Qt6Keychain`** (`setInsecureFallback(false)`); paid-bill edits require a draft-bound `ManagerApproval`. |
+| Categories & barcode lifecycle | 2-digit category IDs (`10`–`99`) prefix auto-allocated 6-digit barcodes; issued barcodes are tracked forever in `PosMeta.txt` and never reused. |
+| Stock reservations & live repricing | `OnHold` orders **reserve** stock (`available = onHand - reserved`) and **reprice live** when resumed into **Current Order**. |
+| Exact integer pricing & tax | 128-bit integer paisa/thousandths/basis-point math; 3-tier discounts (product, single active season, special `<= 8%`); post-discount percentage tax (FBR guidance); whole-PKR half-up final rounding. |
+| Paid-bill edits & refunds | Allowed within **168 elapsed hours** of original payment with historical pricing, explicit sellable `restockQuantity`, `BillAdjustment` audit logs, and `Modified`/`Complete Refund` badges. |
+| PDF lifecycle | A4 PDFs via `QPdfWriter` + `QSaveFile` without local file paths; auto-generated on paid checkout, replaced on edits, and safely deleted via `.pdf.archiving` staging on archive. |
+| Analytics consistency | Archived orders are excluded from all 8 reports; `Payment Mix` shares sum to `100.00%`; `Top Ten Sold` and stock rankings separate Count and Weight items. |
 
-The full history is in [`documentation/Decisions.md`](documentation/Decisions.md) and [`documentation/Increment 2/Meeting Notes.md`](documentation/Increment%202/Meeting%20Notes.md).
+The full decision history is in [`documentation/Decisions.md`](documentation/Decisions.md), [`documentation/Increment 2/Meeting Notes.md`](documentation/Increment%202/Meeting%20Notes.md), and [`documentation/Increment 3/Increment3proposal.md`](documentation/Increment%203/Increment3proposal.md).
 
 ---
 
@@ -554,32 +675,35 @@ The full history is in [`documentation/Decisions.md`](documentation/Decisions.md
 
 | Member | Area of ownership | Assigned source files |
 |---|---|---|
-| **Zaryab** (P1) | Desktop GUI, page navigation, UI integration, and build setup | `src/app/main.cpp`, `CMakeLists.txt`, `assets/` |
-| **Nosher** (P2) | Product catalogue service, inventory rules, and barcode asset generation | `src/pos/ProductService.h/.cpp`, `src/barcode/BarcodeAssetService.h/.cpp` |
-| **Khurram** (P3) | Data storage engine (4 files), storage interface, and ID sequencing | `src/storage/IPosStore.h`, `src/storage/PosStorage.h/.cpp`, `src/storage/IdGenerator.h/.cpp` |
-| **Rayyan** (P4) | Cart service, pricing and rounding calculations, and continuous POS camera scanning | `src/pos/CartService.h/.cpp`, `src/pos/PricingCalculator.h/.cpp`, `src/barcode/PosScanner.h/.cpp` |
-| **Rayan Dar** (P5) | Bill checkout, stock deduction, order history, deferred payment, and archiving | `src/pos/CheckoutService.h/.cpp`, `src/pos/HistoryService.h/.cpp` |
+| **Zaryab** (P1) | Role-based desktop GUI, Launch/PIN/Settings/Reports UI, shared types, `ManagerPinService`, build setup & integration | `src/pos/PosTypes.h`, `src/app/main.cpp`, `src/app/ManagerPinService.h/.cpp`, `src/ui/PosWindow.h/.cpp`, `src/ui/ManagerCataloguePage.h/.cpp`, `src/ui/ReportsPage.h/.cpp`, `CMakeLists.txt`, `assets/` |
+| **Nosher** (P2) | Categories, product catalogue, prefix barcode allocation/relabeling, PNG asset generation, and stock/reservation rules | `src/pos/ProductService.h/.cpp`, `src/barcode/BarcodeAssetService.h/.cpp` |
+| **Khurram** (P3) | 8-file atomic storage engine, crash recovery, legacy catalogue import, ID sequencing, and analytics reporting | `src/storage/IPosStore.h`, `src/storage/PosStorage.h/.cpp`, `src/storage/IdGenerator.h/.cpp`, `src/pos/ReportService.h/.cpp` |
+| **Rayyan** (P4) | Cart service, pricing/tax/rounding calculator, discount policy, and continuous camera scanning | `src/pos/CartService.h/.cpp`, `src/pos/PricingCalculator.h/.cpp`, `src/pos/DiscountService.h/.cpp`, `src/barcode/PosScanner.h/.cpp` |
+| **Rayan Dar** (P5) | Checkout, held-order resume, paid-bill edits/refunds, order history/archiving, and A4 Bill PDF lifecycle | `src/pos/CheckoutService.h/.cpp`, `src/pos/HistoryService.h/.cpp`, `src/pos/BillPdfService.h/.cpp` |
 
 ---
 
 ## Documentation
 
-### Diagrams
+### Increment 3 Specifications & Decision Log
 
-- [`documentation/Increment 2/Diagrams/use-case-diagram.png`](documentation/Increment%202/Diagrams/use-case-diagram.png): use case diagram
-- [`documentation/Increment 2/Diagrams/UML-Backend.png`](documentation/Increment%202/Diagrams/UML-Backend.png): backend architecture class diagram
-- [`documentation/Increment 2/Diagrams/UML-DataRecords.png`](documentation/Increment%202/Diagrams/UML-DataRecords.png): core data structures and DTOs diagram
-- [`documentation/Increment 2/Diagrams/Eyeris-1(curr-ord).jpeg`](documentation/Increment%202/Diagrams/Eyeris-1%28curr-ord%29.jpeg): Eyeris UI, Current Order page
-- [`documentation/Increment 2/Diagrams/Eyeris-2(past-ord).jpeg`](documentation/Increment%202/Diagrams/Eyeris-2%28past-ord%29.jpeg): Eyeris UI, Order History page
-- [`documentation/Increment 2/Diagrams/Eyeris-3(prod-cat).jpeg`](documentation/Increment%202/Diagrams/Eyeris-3%28prod-cat%29.jpeg): Eyeris UI, Product Catalogue page
+- [`documentation/Increment 3/Increment3proposal.md`](documentation/Increment%203/Increment3proposal.md): complete Increment 3 scope, file formats, pricing/tax rules, workflows, and team plan
+- [`documentation/Decisions.md`](documentation/Decisions.md): project architecture and design decisions register across Increments 1–3
 
-### Specifications and Records
+### Increment 3 Diagrams
 
-- [`documentation/Increment 2/Increment2_UseCase_Specification.md`](documentation/Increment%202/Increment2_UseCase_Specification.md): full use case specifications and interaction flows
-- [`documentation/Increment 2/Increment 2 Requirements.md`](documentation/Increment%202/Increment%202%20Requirements.md): official assignment requirements
-- [`documentation/Decisions.md`](documentation/Decisions.md): project architecture and design decisions register
-- [`documentation/Increment 1/`](documentation/Increment%201/): Increment 1 requirements, program flow, meeting notes, and diagrams
+- [`documentation/Increment 3/Diagrams/eyeris_usecase.png`](documentation/Increment%203/Diagrams/eyeris_usecase.png): complete Eyeris POS use case diagram (`Cashier`, `Store Staff`, `Manager`, `Camera`, `OS Credential Store`)
+- [`documentation/Increment 3/Diagrams/inc3_fig1.png`](documentation/Increment%203/Diagrams/inc3_fig1.png): Fig 1 — System Overview (package & service dependencies)
+- [`documentation/Increment 3/Diagrams/inc3_fig2.png`](documentation/Increment%203/Diagrams/inc3_fig2.png): Fig 2 — Sales & Checkout Services class diagram
+- [`documentation/Increment 3/Diagrams/inc3_fig3.png`](documentation/Increment%203/Diagrams/inc3_fig3.png): Fig 3 — Catalogue, Reporting, Access & Storage class diagram
+- [`documentation/Increment 3/Diagrams/inc3_fig4.png`](documentation/Increment%203/Diagrams/inc3_fig4.png): Fig 4 — Barcode Scanning & Generation class diagram
+- [`documentation/Increment 3/Diagrams/inc3_fig5.png`](documentation/Increment%203/Diagrams/inc3_fig5.png): Fig 5 — Catalogue & Pricing Records domain diagram
+
+### Earlier Increments (Archive)
+
+- [`documentation/Increment 2/`](documentation/Increment%202/): Increment 2 requirements, proposal, system & interface design, and meeting notes
+- [`documentation/Increment 1/`](documentation/Increment%201/): Increment 1 requirements, program flow, and meeting notes
 
 ---
 
-*Increment 2 turns the Increment 1 barcode engine into a complete store point-of-sale and inventory system.*
+*Eyeris completes the three-increment journey from a scratch-built Code 128 barcode engine to a full-featured, role-secured retail POS, inventory, billing, and analytics desktop application.*
